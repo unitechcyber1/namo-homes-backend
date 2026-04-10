@@ -37,6 +37,49 @@ const S3Delete = async (params) => {
   }
 };
 
+/** Returns { Bucket, Key } for deleteObject, or null if URL is not a recognized S3 URL. */
+const parseS3Url = (url) => {
+  if (!url || typeof url !== "string") return null;
+  try {
+    const u = new URL(url.trim());
+    const host = u.hostname;
+    const vh = host.match(/^([^.]+)\.s3(?:[.-][^.]+)*\.amazonaws\.com$/i);
+    if (vh) {
+      const key = decodeURIComponent(u.pathname.replace(/^\//, ""));
+      return key ? { Bucket: vh[1], Key: key } : null;
+    }
+    const pathStyle = host.match(/^s3(?:[.-][^.]+)*\.amazonaws\.com$/i);
+    if (pathStyle) {
+      const parts = u.pathname.replace(/^\//, "").split("/");
+      const bucket = parts[0];
+      const key = parts.slice(1).join("/");
+      if (bucket && key) return { Bucket: bucket, Key: decodeURIComponent(key) };
+    }
+  } catch (_) {
+    /* ignore */
+  }
+  return null;
+};
+
+const buildS3DeleteParams = ({ s3Link, name }) => {
+  if (s3Link) {
+    const parsed = parseS3Url(s3Link);
+    if (parsed) return parsed;
+  }
+  if (name && typeof name === "string") {
+    const trimmed = name.trim();
+    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+      const parsed = parseS3Url(trimmed);
+      if (parsed) return parsed;
+    }
+    const bucket = process.env.BUCKET_NAME;
+    if (!bucket) return null;
+    const key = trimmed.includes("/") ? trimmed : `images/${trimmed}`;
+    return { Bucket: bucket, Key: key };
+  }
+  return null;
+};
+
 const REQUIRED_FIELDS = ["name", "slug"];
 
 const postBuilderProjects = asyncHandler(async (req, res) => {
@@ -108,9 +151,9 @@ const postBuilderProjects = asyncHandler(async (req, res) => {
   try {
     const builderData = await BuilderProject.create({
       name,
-      builder,
+      builder: normalizeObjectId(builder),
       project_type,
-      plans_type,
+      plans_type: normalizeObjectId(plans_type),
       slug,
       starting_price: normalizeNumber(starting_price),
       configuration,
@@ -214,9 +257,9 @@ const editProjects = asyncHandler(async (req, res) => {
       id,
       {
         name,
-        builder,
+        builder: normalizeObjectId(builder),
         project_type,
-        plans_type,
+        plans_type: normalizeObjectId(plans_type),
         slug,
         starting_price: normalizeNumber(starting_price),
         configuration,
@@ -371,18 +414,27 @@ const deleteProjects = asyncHandler(async (req, res) => {
     });
 });
 const deleteProjectImage = asyncHandler(async (req, res) => {
+  let fileDetails;
   try {
     const { projectId, imageId, name, id } = req.body;
-    const params = {
-      Bucket: 'propularity-bucket',
-      Key: name,
-    };
+
+    let s3Link;
+    if (id) {
+      const imageDoc = await Image.findById(id).lean();
+      if (imageDoc?.s3_link) s3Link = imageDoc.s3_link;
+    }
+
+    const params = buildS3DeleteParams({ s3Link, name });
+    if (params) {
+      fileDetails = await S3Delete(params);
+    }
+
     if (imageId) {
       const project = await BuilderProject.findById(projectId);
       if (!project) {
         return res.status(404).json({ message: "Project not found" });
       }
-      const imageIndex = project.images.findIndex(image => image._id == imageId);
+      const imageIndex = project.images.findIndex((image) => image._id == imageId);
       if (imageIndex === -1) {
         return res.status(404).json({ message: "Image not found in project" });
       }
@@ -390,11 +442,9 @@ const deleteProjectImage = asyncHandler(async (req, res) => {
       await project.save();
     }
     if (id) {
-      await Image.findByIdAndDelete(id)
+      await Image.findByIdAndDelete(id);
     }
-    if (name) {
-      fileDetails = await S3Delete(params);
-    }
+
     res.status(200).json({ message: "Image deleted successfully", data: fileDetails });
   } catch (error) {
     console.error("Error deleting image:", error);

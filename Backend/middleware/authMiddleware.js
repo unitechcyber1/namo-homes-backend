@@ -1,6 +1,7 @@
 const jwt = require("jsonwebtoken");
 const aes256 = require("aes256");
 const redis = require("../config/redis");
+const generateToken = require("../config/jwtToken");
 require("dotenv").config();
 
 const jwtAdminVerify = async (req, res, next) => {
@@ -41,7 +42,14 @@ const jwtAdminVerify = async (req, res, next) => {
       decoded.id
     );
 
-    const storedToken = await redis.get(decryptedId);
+    let storedToken;
+    if (decoded.sid) {
+      const key = generateToken.adminSessionRedisKey(decryptedId, decoded.sid);
+      storedToken = await redis.get(key);
+    } else {
+      // Tokens issued before per-session keys (single key per user)
+      storedToken = await redis.get(decryptedId);
+    }
 
     if (!storedToken || storedToken !== token) {
       return res.status(401).json({ message: "Invalid Token" });
